@@ -12,31 +12,56 @@ const APP_SHELL = [
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
 ];
+const SHELL_URLS = new Set(APP_SHELL.map((path) => new URL(path, self.registration.scope).href));
+const NAVIGATION_TIMEOUT_MS = 4000;
 
-const shellUrls = new Set(APP_SHELL.map(path => new URL(path, self.registration.scope).href));
+function fetchWithTimeout(request, timeoutMs) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(request);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+async function getCachedShellFallback() {
+  const cache = await caches.open(CACHE_NAME);
+  return (await cache.match('./index.html')) || Response.error();
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(
-      APP_SHELL.map(path => new Request(new URL(path, self.registration.scope), { cache: 'reload' }))
-    )),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        cache.addAll(
+          APP_SHELL.map((path) => new Request(new URL(path, self.registration.scope), { cache: 'reload' })),
+        ),
+      ),
   );
 });
 
-self.addEventListener('message', event => {
+self.addEventListener('message', (event) => {
   if (event.data === 'apply-update') event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(CACHE_NAME);
-      const entries = await cache.keys();
-      await Promise.all(entries.filter(request => !shellUrls.has(request.url)).map(request => cache.delete(request)));
       const names = await caches.keys();
-      const stale = names.filter(name => name !== CACHE_NAME &&
-        (name.startsWith(cachePrefix) || /^khi-con-hoi-v\d+$/.test(name)));
-      await Promise.all(stale.map(name => caches.delete(name)));
+      const stale = names.filter(
+        (name) =>
+          name !== CACHE_NAME &&
+          (name.startsWith(cachePrefix) || /^khi-con-hoi-v\d+$/.test(name)),
+      );
+      await Promise.all(stale.map((name) => caches.delete(name)));
+      const cache = await caches.open(CACHE_NAME);
+      const cachedRequests = await cache.keys();
+      await Promise.all(
+        cachedRequests
+          .filter((req) => !SHELL_URLS.has(req.url))
+          .map((req) => cache.delete(req)),
+      );
       await self.clients.claim();
     })(),
   );
@@ -57,18 +82,26 @@ self.addEventListener('fetch', (event) => {
   // Always prefer network for HTML documents so deploys never reference deleted hashed bundles
   if (isHtmlNavigation) {
     event.respondWith(
-      fetch(request, { signal: AbortSignal.timeout(3500) })
+      fetchWithTimeout(request, NAVIGATION_TIMEOUT_MS)
         .then((response) => {
-          if (!response.ok) throw new Error('Navigation unavailable');
+          if (!response || !response.ok) {
+            throw new Error('Navigation response unavailable');
+          }
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy)).catch(() => {});
           return response;
         })
-        .catch(async () => (await (await caches.open(CACHE_NAME)).match('./index.html')) || Response.error()),
+        .catch(() => getCachedShellFallback()),
     );
     return;
   }
 
-  if (!shellUrls.has(request.url)) return;
-  event.respondWith(caches.open(CACHE_NAME).then(async cache =>
-    (await cache.match(request, { ignoreVary: url.pathname.startsWith(assetPath) })) || fetch(request)
-  ));
+  if (!SHELL_URLS.has(request.url)) return;
+  event.respondWith(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(request, { ignoreVary: url.pathname.startsWith(assetPath) });
+      if (cached) return cached;
+      return fetch(request).catch(() => Response.error());
+    }),
+  );
 });
