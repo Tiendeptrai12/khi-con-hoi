@@ -1,5 +1,5 @@
 {
-  "id": "/khi-con-hoi/",
+  "id": "./",
   "name": "Khi Con Hỏi — Đồng hành cùng cha mẹ tuổi dậy thì",
   "short_name": "Khi Con Hỏi",
   "description": "Cẩm nang xử lý 60 giây, nút dừng 15 giây hạ nhiệt, chăm sóc sức khỏe thể chất & tâm lý tuổi 11–14 và kết nối đầu mối bảo vệ trẻ em miễn phí.",
@@ -8,7 +8,6 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
   "background_color": "#FAF7F2",
   "theme_color": "#1B4D3E",
   "categories": ["education", "medical", "lifestyle"],

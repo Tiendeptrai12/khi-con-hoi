@@ -1,6 +1,7 @@
 importScripts('./offline-assets.js');
 
-const CACHE_NAME = 'khi-con-hoi-v3';
+const cachePrefix = 'khi-con-hoi-' + encodeURIComponent(self.registration.scope) + '-';
+const CACHE_NAME = cachePrefix + self.OFFLINE_VERSION;
 const assetPath = new URL('./assets/', self.location.href).pathname;
 const APP_SHELL = [
   './index.html',
@@ -12,23 +13,32 @@ const APP_SHELL = [
   './icons/apple-touch-icon.png',
 ];
 
+const shellUrls = new Set(APP_SHELL.map(path => new URL(path, self.registration.scope).href));
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting()),
+    caches.open(CACHE_NAME).then(cache => cache.addAll(
+      APP_SHELL.map(path => new Request(new URL(path, self.registration.scope), { cache: 'reload' }))
+    )),
   );
+});
+
+self.addEventListener('message', event => {
+  if (event.data === 'apply-update') event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(
-        keys.filter((key) => key.startsWith('khi-con-hoi-') && key !== CACHE_NAME)
-          .map((key) => caches.delete(key)),
-      ))
-      .then(() => self.clients.claim()),
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const entries = await cache.keys();
+      await Promise.all(entries.filter(request => !shellUrls.has(request.url)).map(request => cache.delete(request)));
+      const names = await caches.keys();
+      const stale = names.filter(name => name !== CACHE_NAME &&
+        (name.startsWith(cachePrefix) || /^khi-con-hoi-v\d+$/.test(name)));
+      await Promise.all(stale.map(name => caches.delete(name)));
+      await self.clients.claim();
+    })(),
   );
 });
 
@@ -47,31 +57,18 @@ self.addEventListener('fetch', (event) => {
   // Always prefer network for HTML documents so deploys never reference deleted hashed bundles
   if (isHtmlNavigation) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { signal: AbortSignal.timeout(3500) })
         .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
-          }
+          if (!response.ok) throw new Error('Navigation unavailable');
           return response;
         })
-        .catch(() => caches.match('./index.html')),
+        .catch(async () => (await (await caches.open(CACHE_NAME)).match('./index.html')) || Response.error()),
     );
     return;
   }
 
-  // Immutable hashed assets & icons: Cache-First with network fallback
-  event.respondWith(
-    // Vary: Origin can differ between precaching and anonymous module requests.
-    caches.match(request, { ignoreVary: url.pathname.startsWith(assetPath) }).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response && response.ok && response.type === 'basic') {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
-    }),
-  );
+  if (!shellUrls.has(request.url)) return;
+  event.respondWith(caches.open(CACHE_NAME).then(async cache =>
+    (await cache.match(request, { ignoreVary: url.pathname.startsWith(assetPath) })) || fetch(request)
+  ));
 });
